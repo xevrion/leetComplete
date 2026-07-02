@@ -25,6 +25,9 @@ const _stateByModel = new Map();
 /** @type {Map<string, Function>}  model URI → debounced updater */
 const _updaterByModel = new Map();
 
+/** @type {Map<string, number>}  model URI → version id of the last parse */
+const _versionByModel = new Map();
+
 // ---------------------------------------------------------------------------
 // Public entry point
 // ---------------------------------------------------------------------------
@@ -44,28 +47,61 @@ export async function registerCompletionProvider(monaco) {
         triggerCharacters: ['.', '>', ':'],
 
         provideCompletionItems(model, position) {
+            if (!settings.enabled) return { suggestions: [] };
+
             const textBeforeCursor = model.getLineContent(position.lineNumber)
                 .substring(0, position.column - 1);
 
             const cursorCtx = analyzeCursor(textBeforeCursor);
-            const programState = _stateByModel.get(model.uri.toString());
-            
+
+            // The debounced parse may not have run yet for the latest edits
+            // (e.g. `TreeNode* node = root;` then immediately `node->`).
+            // Tree-sitter re-parses incrementally in well under a millisecond
+            // for editor-sized files, so parse synchronously when stale.
+            const uri = model.uri.toString();
+            if (_versionByModel.get(uri) !== model.getVersionId()) {
+                _runPipeline(uri, model.getValue());
+                _versionByModel.set(uri, model.getVersionId());
+            }
+            const programState = _stateByModel.get(uri);
+
+            // Replace exactly the prefix typed after the last operator/word
+            // boundary, so Monaco keeps filtering as the user continues typing
+            // and the accepted item overwrites the partial word.
+            const range = new monaco.Range(
+                position.lineNumber,
+                position.column - cursorCtx.memberPrefix.length,
+                position.lineNumber,
+                position.column
+            );
+
             let suggestions = [];
-            
+
             // 1. Semantic Suggestions
             if (settings.mode === 'semantic' || settings.mode === 'both') {
-                suggestions = getSuggestions(programState, cursorCtx).map(s => _toMonacoItem(s, monaco));
+                suggestions = getSuggestions(programState, cursorCtx).map(s => _toMonacoItem(s, monaco, range));
             }
 
             // 2. Trie / Prefix Suggestions
             if (settings.mode === 'trie' || settings.mode === 'both') {
-                // Trie only makes sense for bare identifiers (typing keywords/snippets), not member access
-                if (cursorCtx.expressionType === 'identifier') {
+                // Bare identifiers (keywords/snippets/STL names), and `std::`
+                // scope access — both draw from the trie's seeded STL entries.
+                const isStdScope = cursorCtx.expressionType === 'scope' && cursorCtx.object === 'std';
+                if (cursorCtx.expressionType === 'identifier' || isStdScope) {
                     const trieResults = globalTrie.search(cursorCtx.memberPrefix);
-                    const trieSuggestions = trieResults.map(t => _toMonacoItem(t, monaco));
+                    const trieSuggestions = trieResults.map(t => _toMonacoItem(t, monaco, range));
                     suggestions = [...suggestions, ...trieSuggestions];
                 }
             }
+
+            // Dedupe by label+kind (semantic + trie can overlap, e.g. STL names)
+            const seen = new Set();
+            suggestions = suggestions.filter(s => {
+                const key = s.label + '|' + s.kind;
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            });
 
             return { suggestions };
         }
@@ -77,13 +113,28 @@ export async function registerCompletionProvider(monaco) {
         _attachModel(monaco, model);
     });
 
-    // CRITICAL: LeetCode disables quick suggestions for free users.
-    // We must force-enable them on the editor instances so Monaco actually fires our provider!
+    // CRITICAL: LeetCode disables quick suggestions for free users — and it
+    // re-applies its own editor options asynchronously AFTER editor creation,
+    // clobbering a one-shot updateOptions. So we watch each editor's
+    // configuration and re-force the options whenever they flip back off.
     const forceEnableSuggestions = (editor) => {
-        editor.updateOptions({
-            suggestOnTriggerCharacters: true,
-            quickSuggestions: true
-        });
+        const apply = () => {
+            if (!settings.enabled) return;
+            const qs = editor.getOption(monaco.editor.EditorOption.quickSuggestions);
+            const st = editor.getOption(monaco.editor.EditorOption.suggestOnTriggerCharacters);
+            const qsOff = !qs || qs === 'off' || qs.other === 'off' || qs.other === false;
+            if (qsOff || !st) {
+                editor.updateOptions({
+                    suggestOnTriggerCharacters: true,
+                    quickSuggestions: true,
+                });
+            }
+        };
+        apply();
+        // Re-check on every config change (our own updateOptions also fires
+        // this, but `apply` is a no-op once the options are already on).
+        editor.onDidChangeConfiguration(apply);
+        settings.onEnabledChange(on => { if (on) apply(); });
     };
 
     monaco.editor.getEditors().forEach(forceEnableSuggestions);
@@ -108,19 +159,21 @@ function _attachModel(monaco, model) {
     const uri = model.uri.toString();
 
     // Create a debounced updater for this specific model
-    const debouncedUpdate = debounce((sourceCode) => {
-        _runPipeline(uri, sourceCode);
+    const debouncedUpdate = debounce(() => {
+        _runPipeline(uri, model.getValue());
+        _versionByModel.set(uri, model.getVersionId());
     }, 300);
 
     _updaterByModel.set(uri, debouncedUpdate);
 
     // Listen for content changes
     model.onDidChangeContent(() => {
-        debouncedUpdate(model.getValue());
+        debouncedUpdate();
     });
 
     // Parse the initial content immediately (no debounce on first load)
     _runPipeline(uri, model.getValue());
+    _versionByModel.set(uri, model.getVersionId());
 }
 
 // ---------------------------------------------------------------------------
@@ -156,10 +209,10 @@ const _kindMap = {
     Snippet: 'Snippet',
 };
 
-function _toMonacoItem(suggestion, monaco) {
+function _toMonacoItem(suggestion, monaco, range) {
     const kindKey = _kindMap[suggestion.kind] || 'Text';
     const isSnippet = suggestion.kind === 'Snippet' || (suggestion.insertText || '').includes('${');
-    
+
     return {
         label: suggestion.label,
         kind: monaco.languages.CompletionItemKind[kindKey] ??
@@ -169,5 +222,7 @@ function _toMonacoItem(suggestion, monaco) {
         insertText: suggestion.insertText || suggestion.label,
         insertTextRules: isSnippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : monaco.languages.CompletionItemInsertTextRule.None,
         sortText: suggestion.sortText || suggestion.label,
+        filterText: suggestion.label,
+        range,
     };
 }
