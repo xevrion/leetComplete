@@ -81,7 +81,12 @@ export function analyzeSemantics(ast) {
 
             if (!declaratorNode) return false;
 
-            const returnType = returnTypeNode ? _buildTypeString(returnTypeNode) : 'void';
+            // Constructors/destructors have no return-type node in the grammar
+            // (e.g. `TreeNode(int x) : val(x) {}`) — skip registering them as
+            // free functions, since they aren't callable outside the class.
+            if (!returnTypeNode) return true;
+
+            const returnType = _buildTypeString(returnTypeNode);
             const funcName   = _extractFunctionName(declaratorNode);
             const params     = _extractParameters(declaratorNode);
 
@@ -108,6 +113,17 @@ export function analyzeSemantics(ast) {
         // ----------------------------------------------------------------
 
         // ----------------------------------------------------------------
+        // struct / class definitions
+        //
+        // Covers:
+        //   struct TreeNode { int val; TreeNode *left, *right; };
+        //   struct ListNode { int val; ListNode* next; ListNode(int x) : val(x) {} };
+        //   class Solution { ... };
+        // ----------------------------------------------------------------
+        struct_specifier(node)  { _registerUserType(state, node, 'struct'); return true; },
+        class_specifier(node)   { _registerUserType(state, node, 'class');  return true; },
+
+        // ----------------------------------------------------------------
         // Fallback for Tree-sitter C++ tie-breaker quirks
         // ----------------------------------------------------------------
         expression_statement(node) {
@@ -131,6 +147,55 @@ export function analyzeSemantics(ast) {
     });
 
     return state;
+}
+
+// ---------------------------------------------------------------------------
+// struct / class registration
+// ---------------------------------------------------------------------------
+
+/**
+ * @param {ProgramState} state
+ * @param {import('web-tree-sitter').SyntaxNode} node  — struct_specifier | class_specifier
+ * @param {string} kind
+ */
+function _registerUserType(state, node, kind) {
+    const nameNode = node.childForFieldName('name');
+    if (!nameNode) return; // anonymous struct/class — skip
+
+    const typeName = nameNode.text;
+    const bodyNode = node.childForFieldName('body');
+    const fields = bodyNode ? _extractFields(bodyNode) : [];
+
+    state.addUserType(typeName, kind, fields, node.startPosition);
+}
+
+/**
+ * @param {import('web-tree-sitter').SyntaxNode} bodyNode  — field_declaration_list
+ * @returns {{ name: string, type: string }[]}
+ */
+function _extractFields(bodyNode) {
+    const fields = [];
+    for (const child of bodyNode.namedChildren) {
+        if (child.type !== 'field_declaration') continue;
+
+        const typeNode = child.childForFieldName('type');
+        if (!typeNode) continue;
+        const fieldType = _buildTypeString(typeNode);
+
+        // A single field_declaration can declare multiple names, e.g.
+        // `TreeNode *left, *right;` — Tree-sitter attaches the 'declarator'
+        // field to EACH declarator node, so childForFieldName only returns
+        // the first. Scan all named children instead to catch every one.
+        const declarators = child.namedChildren.filter(
+            c => c !== typeNode && (c.type.endsWith('declarator') || c.type === 'field_identifier')
+        );
+
+        for (const d of declarators) {
+            const fieldName = _extractDeclaratorName(d);
+            if (fieldName) fields.push({ name: fieldName, type: fieldType });
+        }
+    }
+    return fields;
 }
 
 // ---------------------------------------------------------------------------
@@ -244,6 +309,9 @@ function _extractDeclaratorName(node) {
 
     switch (node.type) {
         case 'identifier':
+        // Struct/class member declarators use field_identifier instead of
+        // identifier (e.g. `int val;` or `TreeNode *left;` inside a body).
+        case 'field_identifier':
             return node.text;
 
         // int x = 5;  →  init_declarator → identifier

@@ -66,6 +66,9 @@ export class ProgramState {
         /** @type {Map<string, string>}  typedef/alias → resolved type */
         this.types = new Map();
 
+        /** @type {Map<string, CppType>}  keyed by struct/class name */
+        this.userTypes = new Map();
+
         /** @type {Set<string>}  e.g. "std", "using namespace std" */
         this.namespaces = new Set();
 
@@ -126,6 +129,30 @@ export class ProgramState {
     }
 
     // ------------------------------------------------------------------
+    // User-defined type helpers (struct / class)
+    // ------------------------------------------------------------------
+
+    /**
+     * @param {string} name
+     * @param {string} kind    — "struct" | "class"
+     * @param {{ name: string, type: string }[]} fields
+     * @param {{ row: number, column: number }} loc
+     */
+    addUserType(name, kind, fields = [], loc = { row: 0, column: 0 }) {
+        this.userTypes.set(name, {
+            id: nextId(),
+            name,
+            kind,
+            fields,
+            declarationLocation: loc,
+        });
+    }
+
+    getUserType(name) {
+        return this.userTypes.get(name);
+    }
+
+    // ------------------------------------------------------------------
     // Snapshot for debugging
     // ------------------------------------------------------------------
 
@@ -135,6 +162,7 @@ export class ProgramState {
             functions: Object.fromEntries(this.functions),
             scopes: this.scopes,
             types: Object.fromEntries(this.types),
+            userTypes: Object.fromEntries(this.userTypes),
             namespaces: [...this.namespaces],
             includes: [...this.includes],
         };

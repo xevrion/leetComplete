@@ -44,6 +44,21 @@ function _getMemberSuggestions(programState, objectName, prefix) {
     const typeInfo = _resolveExpressionType(programState, objectName);
     if (!typeInfo || !typeInfo.baseType) return [];
 
+    // User-defined struct/class (e.g. TreeNode, ListNode) — suggest its fields
+    const userType = programState.getUserType(typeInfo.baseType);
+    if (userType) {
+        return userType.fields
+            .filter(f => f.name.toLowerCase().startsWith(prefix.toLowerCase()))
+            .map(f => ({
+                label: f.name,
+                kind: 'Field',
+                detail: f.type,
+                documentation: `Field of ${userType.kind} ${userType.name}`,
+                insertText: f.name,
+                sortText: f.name,
+            }));
+    }
+
     const methods = getSTLMethodsFiltered(typeInfo.baseType, prefix);
 
     return methods.map(m => ({
@@ -241,6 +256,20 @@ function _getIdentifierSuggestions(programState, prefix) {
                 documentation: `Function`,
                 insertText: name,
                 sortText: '1' + name,
+            });
+        }
+    }
+
+    // Suggest user-defined types (struct/class names, e.g. TreeNode, ListNode)
+    for (const [name, userType] of programState.userTypes) {
+        if (name.toLowerCase().startsWith(lp)) {
+            suggestions.push({
+                label: name,
+                kind: 'Class',
+                detail: `${userType.kind} ${name}`,
+                documentation: userType.fields.map(f => `${f.type} ${f.name}`).join('\n') || `${userType.kind} ${name}`,
+                insertText: name,
+                sortText: '2' + name,
             });
         }
     }
