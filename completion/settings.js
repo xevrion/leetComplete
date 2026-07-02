@@ -1,8 +1,9 @@
 // settings.js
-// Shared singleton for user-controlled completion mode.
-// Persisted to localStorage so preference survives page refreshes.
+// Shared singleton for user-controlled completion settings.
+// Persisted to localStorage so preferences survive page refreshes.
 
 const STORAGE_KEY = 'leetcomplete_mode';
+const ENABLED_KEY = 'leetcomplete_enabled';
 
 // Valid modes:
 //  'semantic' — only trigger-character suggestions (., ->, ::)
@@ -10,7 +11,7 @@ const STORAGE_KEY = 'leetcomplete_mode';
 //  'both'     — both systems active simultaneously
 const VALID_MODES = new Set(['semantic', 'trie', 'both']);
 
-function _read() {
+function _readMode() {
     try {
         const v = localStorage.getItem(STORAGE_KEY);
         return VALID_MODES.has(v) ? v : 'both';
@@ -19,13 +20,27 @@ function _read() {
     }
 }
 
-function _write(mode) {
+function _writeMode(mode) {
     try { localStorage.setItem(STORAGE_KEY, mode); } catch { /* quota */ }
 }
 
-let _mode = _read();
+function _readEnabled() {
+    try {
+        return localStorage.getItem(ENABLED_KEY) !== 'false'; // default: on
+    } catch {
+        return true;
+    }
+}
+
+function _writeEnabled(on) {
+    try { localStorage.setItem(ENABLED_KEY, String(on)); } catch { /* quota */ }
+}
+
+let _mode = _readMode();
+let _enabled = _readEnabled();
 
 const _listeners = new Set();
+const _enabledListeners = new Set();
 
 export const settings = {
     get mode() { return _mode; },
@@ -33,13 +48,28 @@ export const settings = {
     set mode(v) {
         if (!VALID_MODES.has(v)) return;
         _mode = v;
-        _write(v);
+        _writeMode(v);
         _listeners.forEach(fn => fn(v));
+    },
+
+    /** Master on/off switch for all completions. */
+    get enabled() { return _enabled; },
+
+    set enabled(v) {
+        _enabled = !!v;
+        _writeEnabled(_enabled);
+        _enabledListeners.forEach(fn => fn(_enabled));
     },
 
     /** Subscribe to mode changes. Returns an unsubscribe function. */
     onChange(fn) {
         _listeners.add(fn);
         return () => _listeners.delete(fn);
+    },
+
+    /** Subscribe to enabled/disabled changes. Returns an unsubscribe function. */
+    onEnabledChange(fn) {
+        _enabledListeners.add(fn);
+        return () => _enabledListeners.delete(fn);
     },
 };

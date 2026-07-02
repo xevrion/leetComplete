@@ -114,6 +114,44 @@ const CSS = `
 .lc-mode-btn.active .lc-label {
     color: #f89f1b;
 }
+
+/* --- Editor toolbar toggle (next to the language selector) --- */
+#lc-ac-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 100%;
+    padding: 2px 8px;
+    margin-left: 4px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    color: rgba(255,255,255,0.6);
+    white-space: nowrap;
+    transition: background 0.15s, color 0.15s;
+}
+#lc-ac-toggle:hover {
+    background: rgba(255,255,255,0.08);
+}
+#lc-ac-toggle .lc-ac-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #6b7280;
+    flex-shrink: 0;
+    transition: background 0.15s, box-shadow 0.15s;
+}
+#lc-ac-toggle.on {
+    color: rgba(255,255,255,0.85);
+}
+#lc-ac-toggle.on .lc-ac-dot {
+    background: #2cbb5d;
+    box-shadow: 0 0 6px rgba(44,187,93,0.6);
+}
 `;
 
 // ---------------------------------------------------------------------------
@@ -202,4 +240,73 @@ export function mountPanel() {
     panel.appendChild(card);
     panel.appendChild(fab);
     document.body.appendChild(panel);
+}
+
+// ---------------------------------------------------------------------------
+// Editor toolbar toggle
+// A small on/off button injected right after LeetCode's language selector
+// (the "C++" dropdown at the top of the code pane).
+// ---------------------------------------------------------------------------
+
+const LANG_RE = /^(C\+\+|C#|C|Java|Python3?|JavaScript|TypeScript|Go|Rust|Kotlin|Swift|Ruby|Scala|PHP|Racket|Erlang|Elixir|Dart|MySQL|MS SQL Server|Oracle|PostgreSQL|Pandas)$/;
+
+function _findLangButton() {
+    const editor = document.getElementById('editor') || document;
+    for (const b of editor.querySelectorAll('button')) {
+        const t = b.textContent.trim();
+        if (t.length <= 16 && LANG_RE.test(t)) return b;
+    }
+    return null;
+}
+
+function _buildToggleButton() {
+    const btn = document.createElement('button');
+    btn.id = 'lc-ac-toggle';
+    btn.type = 'button';
+
+    const dot = document.createElement('span');
+    dot.className = 'lc-ac-dot';
+
+    const label = document.createElement('span');
+
+    btn.appendChild(dot);
+    btn.appendChild(label);
+
+    const sync = (on) => {
+        btn.classList.toggle('on', on);
+        label.textContent = on ? 'Autocomplete' : 'Autocomplete off';
+        btn.title = on
+            ? 'LeetComplete is ON — click to disable'
+            : 'LeetComplete is OFF — click to enable';
+    };
+    sync(settings.enabled);
+    settings.onEnabledChange(sync);
+
+    btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        settings.enabled = !settings.enabled;
+    });
+
+    return btn;
+}
+
+export function mountEditorToggle() {
+    const tryMount = () => {
+        if (document.getElementById('lc-ac-toggle')) return;
+        const langBtn = _findLangButton();
+        if (!langBtn) return;
+        // The language button sits in its own wrapper div inside the toolbar
+        // flex row — insert the toggle as the wrapper's next sibling.
+        const wrapper = langBtn.parentElement;
+        wrapper.insertAdjacentElement('afterend', _buildToggleButton());
+    };
+
+    tryMount();
+
+    // LeetCode is a React SPA — the toolbar re-renders on layout/language
+    // changes and our button gets dropped. Cheap re-mount check on DOM churn.
+    const obs = new MutationObserver(() => {
+        if (!document.getElementById('lc-ac-toggle')) tryMount();
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
 }

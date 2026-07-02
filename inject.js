@@ -6,7 +6,7 @@
 //  - Nothing else. No C++, no parsing, no STL.
 
 import { registerCompletionProvider } from './monaco/provider.js';
-import { mountPanel } from './ui/panel.js';
+import { mountPanel, mountEditorToggle } from './ui/panel.js';
 
 (function init() {
     const POLL_INTERVAL_MS = 500;
@@ -22,6 +22,7 @@ import { mountPanel } from './ui/panel.js';
             clearInterval(interval);
             registerCompletionProvider(window.monaco);
             mountPanel();
+            mountEditorToggle();
             return;
         }
 
